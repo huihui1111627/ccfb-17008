@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DNS 否定缓存推演环境</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>DNS 变更与否定缓存模拟环境</h1>
+      <p class="subtitle">权威 SOA 否定 TTL · 多级递归/转发 · 系统与 App 缓存 · 子树推广 · Stale-while-revalidate · 真实 DNS 报文编解码</p>
+    </div>
+    <div id="topStats" class="top-stats"></div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="scenario">① 变更推演</button>
+    <button class="tab" data-tab="infer">② 失败记录反推</button>
+    <button class="tab" data-tab="safe">③ 安全变更时机</button>
+    <button class="tab" data-tab="remediate">④ 已发生问题补救</button>
+    <button class="tab" data-tab="verify">⑤ 批量真跑验证</button>
+    <button class="tab" data-tab="environment">环境/报文</button>
+  </nav>
+
+  <main>
+    <section id="tab-scenario" class="tab-panel active">
+      <div class="layout">
+        <aside class="sidebar card">
+          <label>选择变更剧本</label>
+          <select id="scenarioSelect" size="18"></select>
+          <div class="side-actions">
+            <button id="reloadScenario" class="secondary">重新真跑</button>
+          </div>
+          <div id="scenarioListMeta" class="muted small"></div>
+        </aside>
+
+        <div class="content">
+          <div class="card">
+            <div class="row-between">
+              <div>
+                <h2 id="scenarioTitle">加载中…</h2>
+                <p id="scenarioDesc" class="desc"></p>
+              </div>
+              <div id="compareBadge"></div>
+            </div>
+            <div id="scenarioOps" class="ops"></div>
+            <div id="summaryCards" class="stat-cards"></div>
+          </div>
+
+          <div class="card">
+            <h3>失败与恢复时间线</h3>
+            <p class="muted small">红点=DNS 失败查询，绿点=成功；红色横条=连续失败区间；橙圈=使用 stale 旧结果。竖线为变更操作。点击路径行可检查缓存。</p>
+            <div id="timeline" class="timeline-wrap"></div>
+          </div>
+
+          <div class="card">
+            <h3>每条解析路径：预测 vs 报文级实际结果</h3>
+            <div class="table-wrap">
+              <table id="pathTable">
+                <thead>
+                  <tr>
+                    <th>路径/地区</th><th>查询间隔</th><th>预测开始</th><th>实际开始</th>
+                    <th>预测恢复</th><th>实际恢复</th><th>逐查询</th><th>失败数</th><th>直接阻塞级</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card" id="inspectorCard">
+            <h3>路径缓存解剖</h3>
+            <div class="inspector-controls">
+              <select id="pathSelect"></select>
+              <label>模拟时刻 t=<b id="timeLabel">900</b>s</label>
+              <input id="timeSlider" type="range" min="-14400" max="28800" value="900" step="1" />
+              <input id="timeNumber" type="number" value="900" class="time-input" />
+              <button id="loadTrace" class="secondary">追踪该时刻报文</button>
+            </div>
+            <div id="cacheInspector" class="cache-grid"></div>
+            <div id="tracePanel" class="trace-panel hidden">
+              <h4>解析追踪 / Wire hops</h4>
+              <pre id="traceContent"></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-infer" class="tab-panel">
+      <div class="card">
+        <h2>从一批用户失败时间反推缓存层级</h2>
+        <div class="form-row">
+          <label>变更剧本 <select id="inferScenarioSelect"></select></label>
+          <button id="loadSampleInfer">载入示例失败记录</button>
+          <button id="runInfer" class="primary">开始反推</button>
+        </div>
+        <p class="muted small">记录格式：<code>[{"time":735,"path_id":"p04_...","region":"成都"}]</code>。没有 path_id 时会跨所有路径匹配。</p>
+        <textarea id="inferRecords" rows="8" placeholder='[{"time":735,"path_id":"p04_mobile_ios_superapp"}]'></textarea>
+      </div>
+      <div id="inferResult"></div>
+    </section>
+
+    <section id="tab-safe" class="tab-panel">
+      <div class="card">
+        <h2>安全变更顺序与提前量计算</h2>
+        <div class="form-row">
+          <label>目标域名 <input id="safeTarget" value="www.apexdemo.cn" /></label>
+          <label>新 IP <input id="safeNewValue" value="203.0.113.250" /></label>
+          <label>低 TTL <input id="safeLowTtl" type="number" value="30" /></label>
+          <label>低否定 TTL <input id="safeLowNeg" type="number" value="10" /></label>
+          <button id="runSafePlan" class="primary">计算并真跑验证</button>
+        </div>
+        <p id="safeFormula" class="muted"></p>
+      </div>
+      <div id="safeResult"></div>
+    </section>
+
+    <section id="tab-remediate" class="tab-panel">
+      <div class="card">
+        <h2>已发生 NXDOMAIN 缓存事件的补救推演</h2>
+        <div class="form-row">
+          <label>变更剧本 <select id="remediateScenarioSelect"></select></label>
+          <label>执行清缓存时刻 t=<input id="purgeAt" type="number" placeholder="自动" class="time-input" /></label>
+          <button id="runRemediate" class="primary">运行补救模拟</button>
+        </div>
+        <p class="muted small">对比等待、只清终端、只清递归、清共享层、全量清五类操作。只清 App/OS 而上游仍持有 NXDOMAIN 时，可能重新中毒，甚至因 min-TTL 延长缓存。</p>
+      </div>
+      <div id="remediateResult"></div>
+    </section>
+
+    <section id="tab-verify" class="tab-panel">
+      <div class="card">
+        <h2>几十种操作全量真跑与逐条预测对比</h2>
+        <div class="form-row">
+          <button id="startVerify" class="primary">开始全量验证（约 60–90 秒）</button>
+          <span id="verifyProgress" class="muted"></span>
+        </div>
+        <div id="verifySummary" class="stat-cards"></div>
+        <div class="table-wrap"><table id="verifyTable"><thead><tr>
+          <th>剧本</th><th>分类</th><th>对比查询数</th><th>不一致</th><th>受影响路径</th><th>最晚恢复 t(s)</th><th>NXDOMAIN 数</th><th>结果</th>
+        </tr></thead><tbody></tbody></table></div>
+      </div>
+    </section>
+
+    <section id="tab-environment" class="tab-panel">
+      <div class="card">
+        <h2>模拟环境规模</h2>
+        <div id="envStats" class="stat-cards"></div>
+        <div class="form-row"><button id="wireCheck" class="primary">真实 UDP 环回报文自检</button></div>
+        <pre id="wireResult" class="wire-result hidden"></pre>
+      </div>
+      <div class="card">
+        <h3>区域数据（前 12 个）</h3>
+        <div id="zoneList" class="zone-grid"></div>
+      </div>
+    </section>
+  </main>
+
+  <div id="loading" class="loading hidden">计算中…</div>
+  <script src="/app.js"></script>
+</body>
+</html>
